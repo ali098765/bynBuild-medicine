@@ -1,0 +1,1113 @@
+package com.faqxd.livesub.android.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.widget.Toast
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import com.faqxd.livesub.android.ExportActivity
+import com.faqxd.livesub.android.MainActivity
+import com.faqxd.livesub.android.R
+import com.faqxd.livesub.android.audio.AudioCapture
+import com.faqxd.livesub.android.audio.AudioPlayer
+import com.faqxd.livesub.android.data.AppSettings
+import com.faqxd.livesub.android.service.CaptionOverlayView.StatusKind
+import com.faqxd.livesub.android.transcript.TranscriptRecorder
+import com.faqxd.livesub.android.transcript.TranscriptStore
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service that runs the live-translate pipeline.
+ *
+ * Equivalent of [main.py:LiveBuddyApp]:
+ *  - Owns the [LiveLink]s (Gemini Live sessions), [AudioCapture],
+ *    [AudioPlayer] and [CaptionOverlayView].
+ *  - Started via [ACTION_START] from [MainActivity]; stopped via [ACTION_STOP]
+ *    or system swipe-away (we re-launch the foreground notification).
+ *  - Audio source is taken from [AppSettings.audioSource]:
+ *      * "mic"     → AudioRecord(RECORD_AUDIO) inside [AudioCapture].
+ *      * "system"  → MediaProjection loopback. The projection token is
+ *                    forwarded to the service via the intent extra
+ *                    [EXTRA_RESULT_CODE] / [EXTRA_RESULT_DATA].
+ *
+ * The pipeline is one capture and one player shared by its links; each
+ * link swaps sessions and reconnects on its own and holds the captured
+ * audio meanwhile, so capture and playback keep running through both.
+ *
+ * The HUD overlay is added as soon as the service starts, so the user sees
+ * the floating panel immediately, even before the WebSocket connects.
+ */
+class LiveTranslateService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var settings: AppSettings? = null
+    private var overlay: CaptionOverlayView? = null
+    private var capture: AudioCapture? = null
+    // Read on the socket thread (audio chunks, interruptions).
+    @Volatile private var player: AudioPlayer? = null
+    private var mediaProjection: MediaProjection? = null
+    // The pipeline is on: from a start until a pause, stop or failure,
+    // reconnects included.
+    @Volatile private var running = false
+    // The Live links of the running pipeline, one per output language.
+    // Replaced, never changed in place: the capture thread reads it.
+    @Volatile private var links: List<LiveLink> = emptyList()
+    private val notificationManager by lazy {
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+
+    // Captions are recorded into the process-wide [TranscriptStore], one
+    // session per service run; "Clear" doesn't touch it. The overlay exports
+    // the run so far, and when the service ends the run is kept for the
+    // transcript list (journaled, so it survives process death too).
+
+    // Cached MediaProjection grant from the most recent ACTION_START.
+    // Reused by every later start path (restart, toggle, a start without a
+    // fresh consent) so the user doesn't have to re-grant system-audio
+    // capture.
+    private var lastResultCode: Int = 0
+    private var lastResultData: Intent? = null
+        set(value) {
+            field = value
+            projectionGrantCached = value != null
+        }
+
+    private var pendingCaptureResultCode: Int = 0
+    private var pendingCaptureResultData: Intent? = null
+
+    /**
+     * Notified when the system revokes the active [MediaProjection]
+     * (e.g. screen-off policy, user dismissal). We drop the cached
+     * reference so the next start re-grants instead of reusing a dead
+     * instance whose token is invalid (esp. on Android 14+).
+     */
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            mediaProjection = null
+            lastResultCode = 0
+            lastResultData = null
+            Log.w(TAG, "MediaProjection stopped by system; grant cleared")
+            // The loopback recorder delivers nothing from now on; say so
+            // instead of showing "Connected" over a silent pipeline.
+            if (running && settings?.audioSource == "system") {
+                failPipeline(getString(R.string.status_system_audio_permission))
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Rotation / display resize: keep the HUD reachable on the new screen.
+        overlay?.onScreenChanged()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Apply appearance / volume changes live while the pipeline runs.
+        // The framework holds the listener only weakly, so keep a strong
+        // field reference (see [prefsListener]).
+        AppSettings.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
+        registerNetworkCallback()
+        // Captions of this run are recorded under one session header.
+        TranscriptStore.startSession()
+    }
+
+    /**
+     * When a network comes back after an outage, most likely the disconnect
+     * reason is gone: links waiting out a reconnect backoff retry right
+     * away. A paused pipeline is never auto-started.
+     */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            scope.launch {
+                if (running) links.forEach { it.reconnectNow() }
+            }
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.registerDefaultNetworkCallback(networkCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "network callback registration failed: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * A preference was written (usually by [com.faqxd.livesub.android.SettingsActivity]).
+     * Cosmetic changes (font size, opacity, caption mode, volume) apply
+     * immediately; pipeline-affecting fields are handled separately by the
+     * restart intent SettingsActivity sends, so a restart path is
+     * deliberately not triggered here. Runs on the main thread.
+     */
+    private val prefsListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            applyLiveSettings()
+        }
+
+    private fun applyLiveSettings() {
+        val s = AppSettings.load(this).also { settings = it }
+        overlay?.updateSettings(s)
+        overlay?.applyStyle()
+        // Translation playback switches on or off without a new session.
+        if (running) {
+            if (s.playTranslation) startPlayer(s) else stopPlayer()
+            updateHalfDuplex(s)
+        }
+        player?.setVolume(s.playbackVolume)
+        // The caption mode decides what the main screen mirrors, too.
+        publishState()
+    }
+
+    // ---------- main-screen state bridge ----------
+
+    // Last status shown on the overlay; republished to [PipelineState]
+    // together with the captions whenever anything changes.
+    private var lastStateStatus = ""
+    private var lastStateKind: StatusKind = StatusKind.IDLE
+
+    /** Show a status on the overlay and mirror it to the main screen. */
+    private fun setOverlayStatus(text: String, kind: StatusKind) {
+        overlay?.setStatus(text, kind)
+        lastStateStatus = text
+        lastStateKind = kind
+        publishState()
+    }
+
+    /** Push the current pipeline snapshot to the main screen. */
+    private fun publishState() {
+        PipelineState.publish(
+            PipelineState.Snapshot(
+                running = running,
+                kind = lastStateKind,
+                status = lastStateStatus,
+                input = overlay?.currentInput ?: "",
+                output = overlay?.currentOutput ?: "",
+                elapsedMs = elapsedMs(),
+                promptTokens = promptTokens.get(),
+                responseTokens = responseTokens.get(),
+            )
+        )
+    }
+
+    // ---------- time and tokens of this run ----------
+
+    // A run is this service's life, so a new one starts from zero; pauses
+    // don't count. Tokens are added on the socket threads.
+    private var activeMsBefore = 0L
+    private var activeSinceMs = 0L
+    private val promptTokens = AtomicLong()
+    private val responseTokens = AtomicLong()
+
+    /** Time the pipeline has been on during this run. */
+    private fun elapsedMs(): Long =
+        activeMsBefore + if (activeSinceMs > 0) SystemClock.elapsedRealtime() - activeSinceMs else 0L
+
+    private fun startClock() {
+        if (activeSinceMs == 0L) activeSinceMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun stopClock() {
+        if (activeSinceMs == 0L) return
+        activeMsBefore += SystemClock.elapsedRealtime() - activeSinceMs
+        activeSinceMs = 0L
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                @Suppress("DEPRECATION")
+                val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                if (resultData != null) {
+                    lastResultCode = resultCode
+                    lastResultData = resultData
+                }
+                // A start without a fresh consent (quick settings tile, or
+                // the main screen while this service still holds a live
+                // grant) reuses the cached one, like the overlay's Start.
+                startPipelineWithCachedGrant()
+            }
+            ACTION_STOP -> shutdown()
+            ACTION_TOGGLE -> togglePipeline()
+            ACTION_RESTART -> restartPipelineIfNeeded()
+            ACTION_EXIT_CLICK_THROUGH -> overlay?.setClickThrough(false)
+        }
+        // START_NOT_STICKY: the service needs RECORD_AUDIO + (optional)
+        // MediaProjection consent that we cannot re-acquire after the
+        // system kills and recreates us, so don't request an auto-restart
+        // with a null intent we couldn't safely handle anyway.
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Toggle Live direction (a2b ↔ b2a), persist it, and restart a running
+     * (or reconnecting) pipeline so the new
+     * `translationConfig.targetLanguageCode` takes effect. A paused or
+     * stopped pipeline stays that way, like the main screen's swap; the new
+     * direction applies on the next start.
+     */
+    private fun toggleDirection() {
+        val s = AppSettings.load(this)
+        Log.i(TAG, "toggleDirection: prevDir=${s.liveDirection} running=$running")
+        s.toggleDirection()
+        s.save(this)
+        settings = s
+        overlay?.refreshDirection(s)
+        if (!running) return
+        Log.i(TAG, "toggleDirection: newDir=${s.liveDirection} — restarting the pipeline")
+        // Re-use the cached MediaProjection token if any, so system-audio
+        // mode doesn't need to re-prompt the user.
+        stopPipeline()
+        scope.launch {
+            delay(300)
+            startPipelineWithCachedGrant()
+        }
+    }
+
+    /**
+     * Cycle the caption content from the overlay: translation → both →
+     * original only. Starts from the latest persisted settings (like
+     * [toggleDirection]) so values changed in SettingsActivity meanwhile are
+     * never overwritten by a stale snapshot. Only the overlay style changes;
+     * the pipeline keeps running.
+     */
+    private fun cycleCaptionMode() {
+        val s = AppSettings.load(this)
+        s.captionMode = s.captionMode.next()
+        s.save(this)
+        settings = s
+        overlay?.updateSettings(s)
+        overlay?.applyStyle()
+        publishState()
+    }
+
+    /**
+     * Export this run's captions so far: the export dialog (subtitles or
+     * the text transcript, shared or saved) opens over the app in front.
+     */
+    private fun exportTranscript() {
+        if (TranscriptStore.snapshot().none { it is TranscriptRecorder.Line }) {
+            Toast.makeText(this, R.string.export_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            ExportActivity.start(this)
+        } catch (e: Exception) {
+            Log.w(TAG, "export dialog failed to open: ${e.message}")
+            Toast.makeText(
+                this,
+                getString(R.string.export_failed, e.message ?: e.javaClass.simpleName),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        AppSettings.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        unregisterNetworkCallback()
+        stopPipeline()
+        // Forget the projection token so a later start doesn't try to use a
+        // stale grant. ACTION_RESTART preserves it (see [restartPipelineIfNeeded]).
+        teardownProjection()
+        // Windows added through WindowManager outlive the service unless
+        // removed explicitly; without this the HUD stays on screen after
+        // stopping from the main screen or the notification.
+        overlay?.detach()
+        overlay = null
+        // stopPipeline() re-posts the status notification after the system
+        // already dropped the foreground one; don't leave it behind.
+        notificationManager.cancel(NOTIF_ID)
+        // Finish (and persist) the lines still in progress, and keep the run
+        // for the transcript list unless it is too short or has no captions.
+        if (TranscriptStore.endSession()) {
+            Toast.makeText(applicationContext, R.string.transcript_kept, Toast.LENGTH_LONG).show()
+        }
+        scope.coroutineContext[Job]?.cancel()
+    }
+
+    /**
+     * Leave the foreground and stop the service. All teardown (pipeline,
+     * projection grant, overlay, notification) happens in [onDestroy], so
+     * every stop path — notification action, overlay close button, or
+     * `stopService()` from [MainActivity] — cleans up the same way.
+     */
+    private fun shutdown() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    // ---------- pipeline ----------
+
+    private fun startPipeline(resultCode: Int, resultData: Intent?) {
+        if (running) return
+        val s = AppSettings.load(this).also { settings = it }
+        if (s.apiKey.isBlank()) {
+            notifyStatus(getString(R.string.err_no_api_key))
+            return
+        }
+
+        // Overlay. If the system rejects the floating window, do not keep
+        // capturing audio invisibly in the background.
+        if (!ensureOverlay(s)) {
+            failPipeline(getString(R.string.err_no_overlay_perm))
+            return
+        }
+
+        if (s.audioSource == "system" && resultData == null) {
+            val status = getString(R.string.status_system_audio_permission)
+            overlay?.setRunningState(false)
+            setOverlayStatus(status, StatusKind.ERROR)
+            updateNotification(running = false)
+            notifyStatus(status)
+            return
+        }
+
+        // Player (translation playback). Independent of the API's
+        // same-language echo flag ([AppSettings.echoTargetLanguage]).
+        if (s.playTranslation) startPlayer(s)
+
+        pendingCaptureResultCode = resultCode
+        pendingCaptureResultData = resultData
+
+        running = true
+        pipelineRunning = true
+        overlay?.setRunningState(true)
+        updateNotification(running = true)
+        LiveTileService.requestUpdate(this)
+        startClock()
+        startStatusTicker()
+
+        // One link per output language: the current direction's, or in
+        // automatic two-way mode one into each language of the pair, where
+        // repeating same-language input would make both links speak at once.
+        // Audio reaches them through [routeAudio] once capture starts, i.e.
+        // once the first of them is ready (see onStateChanged).
+        val echo = if (s.isAutoTwoWay) false else s.echoTargetLanguage
+        links = s.sessionTargets.mapIndexed { index, language ->
+            LiveLink(
+                index = index,
+                config = LiveLink.Config(
+                    apiKey = s.apiKey,
+                    apiBase = s.apiBase,
+                    liveModel = s.liveModel,
+                    targetLanguage = language,
+                    echoTargetLanguage = echo,
+                ),
+                scope = scope,
+                callbacks = linkCallbacks,
+            )
+        }
+        // Lines from before a pause end here.
+        TranscriptStore.breakLines()
+        originalSource = null
+        translationSource = null
+        updateHalfDuplex(s)
+        links.forEach { it.start() }
+    }
+
+    /**
+     * Half-duplex: in automatic two-way mode with the microphone and the
+     * translation played aloud, the microphone would hear the phone speak a
+     * translation and the other link would translate it back, over and
+     * over. While translated speech comes out of the built-in loudspeaker,
+     * [routeAudio] sends silence instead. Headphones and system audio (our
+     * own playback is never captured) need none of this.
+     */
+    private fun updateHalfDuplex(s: AppSettings) {
+        halfDuplex = links.size > 1 && s.audioSource == "mic" && s.playTranslation
+    }
+
+    /** Start translation playback; no-op while it is already playing. */
+    private fun startPlayer(s: AppSettings) {
+        if (player != null) return
+        try {
+            player = AudioPlayer(gain = s.playbackVolume).also { it.start() }
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioPlayer init failed: ${e.message}")
+            player = null
+        }
+    }
+
+    private fun stopPlayer() {
+        try { player?.stop() } catch (_: Exception) {}
+        player = null
+    }
+
+    /**
+     * Start capturing for the running pipeline. No-op while a capture is
+     * already running — it outlives session swaps and reconnects. Chunks
+     * go through [routeAudio] to every link.
+     */
+    private fun startCapture() {
+        if (!running || capture != null) return
+
+        val s = settings ?: AppSettings.load(this).also { settings = it }
+        val resultData = pendingCaptureResultData
+        if (s.audioSource == "system" && resultData == null) {
+            failPipeline(getString(R.string.status_system_audio_permission))
+            return
+        }
+        // System audio limited to one app: an app that is gone stops the
+        // pipeline with that reason rather than quietly capturing them all.
+        // The projection grant stays, so fixing the setting needs no consent.
+        val captureUid = if (s.audioSource == "system" && s.capturePackage.isNotEmpty()) {
+            appUid(s.capturePackage) ?: run {
+                failPipeline(getString(R.string.status_capture_app_missing, s.capturePackage))
+                return
+            }
+        } else {
+            null
+        }
+
+        val generation = ++captureGeneration
+        val cap = AudioCapture(
+            onChunk = { pcm16 -> routeAudio(pcm16) },
+            onError = { reason ->
+                scope.launch {
+                    if (generation == captureGeneration) {
+                        failPipeline(
+                            status = getString(R.string.status_capture_error, reason),
+                            teardownProjectionGrant = s.audioSource == "system",
+                        )
+                    }
+                }
+            },
+            onSilenceChanged = { silent ->
+                scope.launch {
+                    if (generation == captureGeneration) {
+                        audioSilent = silent
+                        refreshStatus()
+                    }
+                }
+            },
+        ).also { capture = it }
+
+        try {
+            if (s.audioSource == "system" &&
+                resultData != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ) {
+                startSystemCapture(cap, pendingCaptureResultCode, resultData, captureUid)
+            } else {
+                cap.startMicrophone(context = this)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "AudioCapture start failed", e)
+            failPipeline(
+                getString(R.string.status_capture_error, e.message ?: e.javaClass.simpleName),
+                teardownProjectionGrant = true,
+            )
+        }
+    }
+
+    private fun stopCapture() {
+        captureGeneration++
+        try { capture?.stop() } catch (_: Exception) {}
+        capture = null
+        audioSilent = false
+    }
+
+    /**
+     * Status line while connected. Lasting silence of the captured audio is
+     * called out: in system-audio mode many apps opt out of playback
+     * capture or simply play nothing, and a busy or muted microphone also
+     * delivers silence — otherwise all the user sees is "Connected" without
+     * captions.
+     */
+    private fun connectedStatusText(): String =
+        getString(if (audioSilent) R.string.status_no_audio else R.string.status_connected)
+
+    /**
+     * Show the running pipeline's state, worked out from its links: a link
+     * waiting to reconnect or setting up a session makes it yellow, all of
+     * them ready makes it green.
+     */
+    private fun refreshStatus() {
+        if (!running) return
+        val current = links
+        val waiting = current.firstOrNull { it.state == LiveLink.State.WAITING_TO_RECONNECT }
+        val (text, kind) = when {
+            waiting != null -> getString(
+                R.string.status_reconnecting,
+                (waiting.reconnectDelayMs / 1000).toInt(),
+                waiting.reconnectAttempt,
+                LiveLink.MAX_RECONNECT_ATTEMPTS,
+            ) to StatusKind.CONNECTING
+            current.any { it.isReconnecting } ->
+                getString(R.string.status_reconnecting_now) to StatusKind.CONNECTING
+            current.any { it.state == LiveLink.State.CONNECTING } ->
+                getString(R.string.status_connecting) to StatusKind.CONNECTING
+            current.any { it.state == LiveLink.State.SETTING_UP } ->
+                getString(R.string.status_session_setup) to StatusKind.CONNECTING
+            // Audio was dropped lately: keep saying so for a while, or the
+            // next refresh would wipe the warning before anyone reads it.
+            SystemClock.elapsedRealtime() - lastDropAtMs < DROP_WARNING_MS -> getString(
+                R.string.status_network_slow,
+                String.format(Locale.getDefault(), "%.1f", droppedChunks.get() / 10.0),
+            ) to StatusKind.CONNECTING
+            else -> connectedStatusText() to StatusKind.CONNECTED
+        }
+        setOverlayStatus("$text · ${PipelineState.formatElapsed(elapsedMs())}", kind)
+    }
+
+    /** Refresh the running pipeline's status every second (expiring warnings). */
+    private fun startStatusTicker() {
+        statusTicker?.cancel()
+        statusTicker = scope.launch {
+            while (true) {
+                delay(1000)
+                refreshStatus()
+            }
+        }
+    }
+
+    private fun stopStatusTicker() {
+        statusTicker?.cancel()
+        statusTicker = null
+    }
+
+    // ---------- audio routing ----------
+
+    // Bumped whenever a capture stops, so late callbacks of an old one are ignored.
+    private var captureGeneration = 0
+    // The current capture reported lasting silence (see connectedStatusText).
+    private var audioSilent = false
+    // Live chunks (100 ms each) dropped this run because the network
+    // couldn't keep up, and when the last one was; written on the capture thread.
+    private val droppedChunks = AtomicInteger()
+    @Volatile private var lastDropAtMs = -DROP_WARNING_MS
+    private var statusTicker: Job? = null
+
+    // Automatic two-way: the links that the current original line and the
+    // current translation line come from (main thread).
+    private var originalSource: LiveLink? = null
+    private var translationSource: LiveLink? = null
+    // Mute the microphone while a translation plays aloud (see updateHalfDuplex).
+    @Volatile private var halfDuplex = false
+
+    /** Capture thread: hand a chunk to every link (each sends or holds it). */
+    private fun routeAudio(pcm16: ByteArray) {
+        val chunk = if (halfDuplex && player?.isAudibleOnSpeaker() == true) {
+            ByteArray(pcm16.size)
+        } else {
+            pcm16
+        }
+        links.forEach { it.send(chunk) }
+    }
+
+    private fun stopLinks() {
+        val old = links
+        links = emptyList()
+        old.forEach { it.stop() }
+    }
+
+    private fun failPipeline(status: String, teardownProjectionGrant: Boolean = false) {
+        running = false
+        pipelineRunning = false
+        stopClock()
+        stopStatusTicker()
+        stopLinks()
+        stopCapture()
+        stopPlayer()
+        if (teardownProjectionGrant) teardownProjection()
+        overlay?.setRunningState(false)
+        setOverlayStatus(status, StatusKind.ERROR)
+        updateNotification(running = false)
+        notifyStatus(status)
+        LiveTileService.requestUpdate(this)
+    }
+
+    private fun stopPipeline() {
+        pendingCaptureResultCode = 0
+        pendingCaptureResultData = null
+        if (!running && links.isEmpty() && capture == null) {
+            pipelineRunning = false
+            return
+        }
+        running = false
+        pipelineRunning = false
+        stopClock()
+        stopStatusTicker()
+        stopLinks()
+        stopCapture()
+        stopPlayer()
+        // NOTE: mediaProjection is intentionally kept alive so a
+        // subsequent restart / toggle can reuse the same grant without
+        // re-prompting the user. Once a projection is stopped its token
+        // becomes invalid (esp. Android 14+), so we only tear it down when
+        // the service is permanently stopped (see [teardownProjection]).
+        overlay?.setRunningState(false)
+        setOverlayStatus(getString(R.string.status_stopped), StatusKind.IDLE)
+        updateNotification(running = false)
+        LiveTileService.requestUpdate(this)
+    }
+
+    /**
+     * Permanently stop the cached [MediaProjection] and forget the grant
+     * token. Called when the service is being destroyed (ACTION_STOP /
+     * [onDestroy] / overlay close) — NOT on transient pipeline stops,
+     * so that restart / toggle can reuse the live projection.
+     */
+    private fun teardownProjection() {
+        mediaProjection?.let {
+            try { it.unregisterCallback(projectionCallback) } catch (_: Exception) {}
+            try { it.stop() } catch (_: Exception) {}
+        }
+        mediaProjection = null
+        lastResultCode = 0
+        lastResultData = null
+    }
+
+    private fun togglePipeline() {
+        if (running) {
+            stopPipeline()
+            return
+        }
+        // Restart after a failure / user pause: reuse the cached
+        // MediaProjection token so system-audio mode survives the cycle
+        // instead of silently starting the wrong audio source.
+        startPipelineWithCachedGrant()
+    }
+
+    /**
+     * Hot-restart the pipeline after the user changed settings in
+     * [com.faqxd.livesub.android.SettingsActivity].
+     *
+     * Mirrors `main.py:LiveBuddyApp.open_settings`:
+     *   stop() → 300ms delay → start() with the latest [AppSettings].
+     *
+     * The MediaProjection grant from the last ACTION_START is reused so the
+     * user doesn't have to re-grant system-audio capture when only the API
+     * key / target language / echo / prompt changed. If the user switched
+     * audioSource mic → system *without* an existing grant, the restart is
+     * refused until the user starts from the main screen and grants capture.
+     */
+    private fun restartPipelineIfNeeded() {
+        if (!running) {
+            // Service was started (e.g. by SettingsActivity) but no pipeline
+            // is active — nothing to restart. Don't auto-start either; the
+            // user must press Start from the main screen to begin capture.
+            return
+        }
+        stopPipeline()
+        scope.launch {
+            delay(300)
+            startPipelineWithCachedGrant()
+        }
+    }
+
+    /**
+     * Bring the service back to the foreground (if needed) and start the
+     * pipeline with the most recent settings, reusing the cached
+     * MediaProjection grant when the user still wants system audio.
+     *
+     * Every start path — ACTION_START, direction toggle, overlay
+     * pause/resume, settings hot-restart — funnels through here so
+     * foreground promotion and failure handling are identical: a throw from
+     * either start step permanently fails the pipeline with the reason
+     * instead of crashing the surrounding coroutine.
+     */
+    private fun startPipelineWithCachedGrant() {
+        val s = AppSettings.load(this)
+        val useSystem = s.audioSource == "system" && lastResultData != null
+        try {
+            startForegroundIfNeeded(useSystemAudio = useSystem)
+            startPipeline(lastResultCode, if (useSystem) lastResultData else null)
+        } catch (e: Exception) {
+            Log.e(TAG, "pipeline start failed", e)
+            failPipeline(getString(R.string.status_start_failed, e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    // ---------- overlay ----------
+
+    private fun ensureOverlay(s: AppSettings): Boolean {
+        if (overlay == null) {
+            overlay = CaptionOverlayView(
+                context = this,
+                settings = s,
+                callbacks = object : CaptionOverlayView.Callbacks {
+                    override fun onToggleClicked() {
+                        togglePipeline()
+                    }
+                    override fun onClearClicked() {
+                        overlay?.clear()
+                        // Mirror the emptied captions to the main screen.
+                        publishState()
+                    }
+                    override fun onSettingsClicked() {
+                        startActivity(
+                            Intent(this@LiveTranslateService, com.faqxd.livesub.android.SettingsActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                    override fun onCloseClicked() {
+                        shutdown()
+                    }
+                    override fun onToggleDirectionClicked() {
+                        toggleDirection()
+                    }
+                    override fun onCaptionModeClicked() {
+                        cycleCaptionMode()
+                    }
+                    override fun onExportClicked() {
+                        exportTranscript()
+                    }
+                    override fun onClickThroughChanged(enabled: Boolean) {
+                        // Re-post so the "exit click-through" action follows the mode.
+                        updateNotification(running)
+                        if (enabled) {
+                            Toast.makeText(
+                                this@LiveTranslateService,
+                                R.string.overlay_click_through_hint,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                },
+            )
+        }
+        overlay?.init()
+        // Update the overlay's settings snapshot before applying style so
+        // font size / opacity / caption mode pick up the latest values
+        // without re-creating the overlay.
+        overlay?.updateSettings(s)
+        overlay?.applyStyle()
+        // refreshDirection(s) applies the latest target/direction after a
+        // hot restart without re-creating the overlay.
+        overlay?.refreshDirection(s)
+        try {
+            overlay?.attach()
+        } catch (e: Exception) {
+            Log.e(TAG, "overlay attach failed: ${e.message}")
+            notifyStatus(getString(R.string.err_no_overlay_perm))
+            return false
+        }
+        return true
+    }
+
+    // ---------- media projection ----------
+
+    /** The uid of an installed app, or null if [packageName] isn't installed (or visible). */
+    private fun appUid(packageName: String): Int? = try {
+        @Suppress("DEPRECATION")
+        packageManager.getApplicationInfo(packageName, 0).uid
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    /**
+     * Capture the playback of every app that allows it, or only of the app
+     * with [onlyUid]. The usage filter applies either way.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun startSystemCapture(cap: AudioCapture, resultCode: Int, data: Intent, onlyUid: Int?) {
+        // Reuse a still-live MediaProjection when available so a restart
+        // / toggle doesn't re-prompt the user. Once a projection is stopped
+        // its token becomes invalid (esp. on Android 14+), so we must never
+        // call getMediaProjection with a stale token — instead we keep the
+        // instance alive across transient stops (see [stopPipeline] /
+        // [teardownProjection]).
+        val mp = mediaProjection ?: run {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            val newMp = mpm.getMediaProjection(resultCode, data) ?: run {
+                throw RuntimeException("MediaProjection token rejected")
+            }
+            newMp.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+            newMp
+        }
+        mediaProjection = mp
+
+        val config = AudioPlaybackCaptureConfiguration.Builder(mp)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .apply { if (onlyUid != null) addMatchingUid(onlyUid) }
+            .build()
+
+        val srcRate = 48000
+        val srcChannels = AudioFormat.CHANNEL_IN_STEREO
+        val minBuf = AudioRecord.getMinBufferSize(srcRate, srcChannels, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(8192)
+        val record = AudioRecord.Builder()
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(srcRate)
+                    .setChannelMask(srcChannels)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setAudioPlaybackCaptureConfig(config)
+            .build()
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            throw RuntimeException("Loopback AudioRecord not initialized")
+        }
+        cap.startSystemAudio(record, srcRate, /* channels = */ 2)
+    }
+
+    // ---------- Live links (forward to the overlay on the main thread) ----------
+
+    private val linkCallbacks = object : LiveLink.Callbacks {
+        override fun onStateChanged(link: LiveLink) {
+            if (!running) return
+            // Capture starts once the first link is ready and then keeps
+            // running; a link that isn't ready holds the audio meanwhile.
+            if (link.isConnected) startCapture()
+            refreshStatus()
+        }
+
+        override fun onSessionStarted(link: LiveLink) {
+            // Text from the new session starts new transcript lines — only
+            // in the lines this link was writing, so in two-way mode the
+            // other link's translation in progress goes on.
+            if (originalSource === link) TranscriptStore.breakLine(TranscriptRecorder.Stream.ORIGINAL)
+            if (translationSource === link) TranscriptStore.breakLine(TranscriptRecorder.Stream.TRANSLATION)
+        }
+
+        override fun onInputTranscript(link: LiveLink, text: String) {
+            if (!running) return
+            // Every link transcribes the same input, so the original comes
+            // from one of them: the first (target language) one, or while it
+            // isn't ready, the next ready one.
+            val source = links.firstOrNull { it.isConnected } ?: link
+            if (link !== source) return
+            if (originalSource != null && originalSource !== link) {
+                TranscriptStore.breakLine(TranscriptRecorder.Stream.ORIGINAL)
+            }
+            originalSource = link
+            overlay?.setInput(text)
+            TranscriptStore.append(TranscriptRecorder.Stream.ORIGINAL, text)
+            publishState()
+        }
+
+        override fun onOutputTranscript(link: LiveLink, text: String) {
+            if (!running) return
+            // Two-way: the other link speaking is the other side's turn; the
+            // record starts a new line, the overlay shows each link's
+            // translation in its own area (the second link's below).
+            if (translationSource != null && translationSource !== link) {
+                TranscriptStore.breakLine(TranscriptRecorder.Stream.TRANSLATION)
+            }
+            translationSource = link
+            if (link.index > 0) overlay?.setPairOutput(text) else overlay?.setOutput(text)
+            TranscriptStore.append(TranscriptRecorder.Stream.TRANSLATION, text)
+            publishState()
+        }
+
+        override fun onAudioChunk(link: LiveLink, pcm16: ByteArray) {
+            // AudioTrack writes are blocking; the player's own thread does
+            // them, so the socket thread only queues. Each link is its own
+            // source, mixed with the other.
+            player?.enqueuePcm16(pcm16, source = link.index)
+        }
+
+        override fun onInterrupted(link: LiveLink) {
+            // The user talked over the model: anything still queued from
+            // this link is stale and must not keep playing; the other link's
+            // translation plays on. Flushed right here on the socket thread
+            // (the player is thread-safe) — a flush posted to the main
+            // thread could also wipe newer audio queued meanwhile.
+            player?.flush(source = link.index)
+        }
+
+        override fun onFailed(link: LiveLink, reason: String, retried: Boolean) {
+            if (!running) return
+            val status = getString(
+                if (retried) R.string.status_reconnect_failed else R.string.status_disconnected,
+                reason,
+            ).take(80)
+            failPipeline(status)
+        }
+
+        override fun onAudioDropped(link: LiveLink) {
+            // Shown by the next status refresh (at most a second away).
+            droppedChunks.incrementAndGet()
+            lastDropAtMs = SystemClock.elapsedRealtime()
+        }
+
+        override fun onUsage(link: LiveLink, promptTokens: Int, responseTokens: Int) {
+            // Published with the next status refresh.
+            this@LiveTranslateService.promptTokens.addAndGet(promptTokens.toLong())
+            this@LiveTranslateService.responseTokens.addAndGet(responseTokens.toLong())
+        }
+    }
+
+    // ---------- notification ----------
+
+    private fun startForegroundIfNeeded(useSystemAudio: Boolean) {
+        val nm = notificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.notif_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply { setShowBadge(false) }
+                nm.createNotificationChannel(channel)
+            }
+        }
+        val notif = buildNotification(running)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val type = if (useSystemAudio) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIF_ID, notif, type)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun updateNotification(running: Boolean) {
+        notificationManager.notify(NOTIF_ID, buildNotification(running))
+    }
+
+    private fun buildNotification(
+        running: Boolean,
+        contentText: String? = null,
+        priority: Int = NotificationCompat.PRIORITY_LOW,
+    ): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 1,
+            Intent(this, LiveTranslateService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        // Pause / resume without reaching for the HUD (same as its toggle).
+        val toggleIntent = PendingIntent.getService(
+            this, 3,
+            Intent(this, LiveTranslateService::class.java).setAction(ACTION_TOGGLE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_caption_bubble)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(
+                contentText ?: if (running) getString(R.string.notif_text_running)
+                else getString(R.string.notif_text_paused)
+            )
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setPriority(priority)
+            .addAction(0, getString(if (running) R.string.pause else R.string.start), toggleIntent)
+            .addAction(0, getString(R.string.stop), stopIntent)
+        // Fallback exit from click-through, next to the on-screen unlock button.
+        if (overlay?.isClickThrough == true) {
+            val exitClickThroughIntent = PendingIntent.getService(
+                this, 2,
+                Intent(this, LiveTranslateService::class.java).setAction(ACTION_EXIT_CLICK_THROUGH),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, getString(R.string.overlay_click_through_off), exitClickThroughIntent)
+        }
+        return builder.build()
+    }
+
+    private fun notifyStatus(text: String) {
+        notificationManager.notify(
+            NOTIF_ID,
+            buildNotification(
+                running = running,
+                contentText = text,
+                priority = NotificationCompat.PRIORITY_DEFAULT,
+            )
+        )
+    }
+
+    companion object {
+        @Volatile private var pipelineRunning = false
+        @Volatile private var projectionGrantCached = false
+
+        fun isPipelineRunning(): Boolean = pipelineRunning
+
+        /**
+         * Whether the running service still holds a usable system-audio
+         * (MediaProjection) grant, so a new start needs no fresh consent.
+         */
+        fun hasProjectionGrant(): Boolean = projectionGrantCached
+
+        private const val TAG = "LiveTranslateService"
+        private const val CHANNEL_ID = "live_translate"
+        private const val NOTIF_ID = 1
+        /** How long the status keeps saying audio was dropped after the last drop. */
+        private const val DROP_WARNING_MS = 5_000L
+
+        const val ACTION_START = "com.faqxd.livesub.android.START"
+        const val ACTION_STOP = "com.faqxd.livesub.android.STOP"
+        const val ACTION_TOGGLE = "com.faqxd.livesub.android.TOGGLE"
+        const val ACTION_RESTART = "com.faqxd.livesub.android.RESTART"
+        const val ACTION_EXIT_CLICK_THROUGH = "com.faqxd.livesub.android.EXIT_CLICK_THROUGH"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+
+        fun startIntent(context: Context, resultCode: Int, data: Intent?): Intent =
+            Intent(context, LiveTranslateService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_RESULT_DATA, data)
+
+        fun stopIntent(context: Context): Intent =
+            Intent(context, LiveTranslateService::class.java).setAction(ACTION_STOP)
+
+        /**
+         * Build an intent that tells the service to tear down the current
+         * pipeline and start a fresh one with the latest [AppSettings].
+         * No-op if the pipeline isn't running. Sent by SettingsActivity
+         * after the user saves changes to a pipeline-affecting field.
+         */
+        fun restartIntent(context: Context): Intent =
+            Intent(context, LiveTranslateService::class.java).setAction(ACTION_RESTART)
+    }
+}

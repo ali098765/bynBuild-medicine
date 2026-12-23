@@ -1,0 +1,149 @@
+<resources>
+    <string name="app_name">fayrooz</string>
+    <string name="app_subtitle">ترجمة فورية لصوت النظام والحديث باستخدام Gemini Live</string>
+    <string name="settings_title">الإعدادات</string>
+
+    <!-- Notification -->
+    <string name="notif_channel_name">الترجمة الفورية</string>
+    <string name="notif_title">fayrooz — ترجمة فورية</string>
+    <string name="notif_text_running">جاري الترجمة… اضغط للفتح</string>
+    <string name="notif_text_paused">متوقف مؤقتاً</string>
+
+    <!-- Main -->
+    <string name="start">تشغيل</string>
+    <string name="stop">إيقاف</string>
+    <string name="pause">إيقاف مؤقت</string>
+    <string name="clear">مسح</string>
+    <string name="show">إظهار</string>
+    <string name="hide">إخفاء</string>
+    <string name="open_settings">الإعدادات</string>
+    <string name="swap_direction">تبديل الاتجاه</string>
+    <string name="two_way">ترجمة ثنائية</string>
+    <string name="two_way_on">الترجمة الثنائية مفعّلة: تتم ترجمة اللغتين معاً عبر جلستين (ضعف الاستهلاك). عند تشغيل الصوت المترجم عبر السماعة يتوقف المايك مؤقتاً أثناء النطق.</string>
+    <string name="status_idle">جاهز</string>
+    <string name="status_connecting">جاري الاتصال…</string>
+    <string name="status_connected">متصل</string>
+    <string name="status_no_audio">متصل · لا يوجد صوت حالياً</string>
+    <string name="status_stopped">متوقف</string>
+    <string name="status_session_setup">جاري تجهيز الجلسة…</string>
+    <string name="status_disconnected">انقطع الاتصال: %1$s</string>
+    <string name="status_reconnecting">إعادة الاتصال خلال %1$d ث (محاولة %2$d/%3$d)…</string>
+    <string name="status_reconnecting_now">جاري إعادة الاتصال…</string>
+    <string name="status_network_slow">الشبكة بطيئة · تم تجاوز %1$s ث من الصوت</string>
+    <string name="status_reconnect_failed">فشلت إعادة الاتصال: %1$s</string>
+    <string name="status_system_audio_permission">مطلوب إذن التقاط صوت النظام</string>
+    <string name="status_capture_error">خطأ في التقاط الصوت: %1$s</string>
+    <string name="status_capture_app_missing">التطبيق المحدد غير مثبّت: %1$s</string>
+    <string name="status_start_failed">فشل التشغيل: %1$s</string>
+    <string name="usage_summary">هذه الجلسة %1$s · دخل %2$s · خرج %3$s توكن</string>
+    <string name="floating_overlay_idle_hint">ستظهر نافذة الترجمة العائمة عند التشغيل.</string>
+    <string name="floating_overlay_hint">ستظهر نافذة الترجمة العائمة فوق التطبيقات الأخرى.</string>
+
+    <!-- Overlay -->
+    <string name="overlay_close">إغلاق</string>
+    <string name="overlay_resize_top_left">تغيير الحجم أعلى اليسار</string>
+    <string name="overlay_resize_top_right">تغيير الحجم أعلى اليمين</string>
+    <string name="overlay_resize_bottom_left">تغيير الحجم أسفل اليسار</string>
+    <string name="overlay_resize_bottom_right">تغيير الحجم أسفل اليمين</string>
+    <string name="overlay_minimize">تصغير</string>
+    <string name="overlay_expand">تكبير</string>
+    <string name="overlay_mode_translation">ترجمة</string>
+    <string name="overlay_mode_both">كلاهما</string>
+    <string name="overlay_mode_original">الأصل</string>
+    <string name="overlay_caption_mode_desc">تبديل العرض: الترجمة، كلاهما، أو الأصل</string>
+    <string name="overlay_click_through">تمرير اللمس</string>
+    <string name="overlay_click_through_off">إيقاف تمرير اللمس</string>
+    <string name="overlay_click_through_hint">تمرير اللمس مفعّل: اللمسات تصل الآن للتطبيق بالأسفل. اضغط زر القفل أو الإشعار للإلغاء.</string>
+    <string name="overlay_export">تصدير الترجمة</string>
+
+    <!-- Transcript export -->
+    <string name="export_chooser_title">تصدير الترجمة</string>
+    <string name="export_empty">لا توجد ترجمات للتصدير بعد.</string>
+    <string name="export_failed">فشل التصدير: %1$s</string>
+    <string name="export_format_translation_srt">ملف ترجمة (SRT)</string>
+    <string name="export_format_original_srt">ملف النص الأصلي (SRT)</string>
+    <string name="export_format_text">نص مزدوج اللغة (TXT)</string>
+    <string name="export_save_as">حفظ باسم…</string>
+    <string name="export_interrupted">انقطعت عملية التصدير. يرجى المحاولة مجدداً.</string>
+    <string name="transcript_title">ترجمات fayrooz</string>
+    <string name="transcript_exported_at">تم التصدير: %1$s</string>
+    <string name="transcript_session">—— بداية الجلسة: %1$s ——</string>
+    <string name="delete">حذف</string>
+    <string name="transcript_label_original">الأصل</string>
+    <string name="transcript_label_translation">الترجمة</string>
+    <string name="transcript_line">[%1$s] %2$s: %3$s</string>
+
+    <!-- Caption records -->
+    <string name="transcripts">سجل الترجمات</string>
+    <string name="transcripts_recent">الأخيرة · غير محفوظة</string>
+    <string name="transcripts_recent_hint">آخر %1$d جلسات بمدة لا تقل عن %2$d ثانية تنتظر هنا لحين حفظها أو حذفها.</string>
+    <string name="transcripts_saved">المحفوظة</string>
+    <string name="transcripts_saved_location">سجلات نصية محفوظة من إصدارات سابقة: %1$s</string>
+    <string name="transcripts_empty">لا توجد سجلات بعد.</string>
+    <string name="transcript_kept">تم الاحتفاظ بترجمات هذه الجلسة. يمكنك حفظها من سجل الترجمات في الشاشة الرئيسية.</string>
+    <string name="transcript_discard">تجاهل</string>
+    <string name="transcript_discard_confirm">هل تريد تجاهل ترجمات هذه الجلسة؟ لا يمكن استرجاعها.</string>
+    <string name="transcript_delete_confirm">هل تريد حذف هذا السجل المحفوظ؟ لا يمكن التراجع.</string>
+    <string name="transcript_share">مشاركة</string>
+    <string name="transcript_export">تصدير…</string>
+    <string name="transcript_more">خيارات أخرى</string>
+    <string name="transcript_save_done">تم الحفظ.</string>
+    <string name="transcript_save_failed">فشل الحفظ: %1$s</string>
+    <string name="transcript_gone">تم استبدال هذه الجلسة بجلسة أحدث.</string>
+    <string name="transcript_open_failed">تعذر فتح السجل: %1$s</string>
+    <string name="close">إغلاق</string>
+
+    <!-- Settings -->
+    <string name="section_connection">الاتصال</string>
+    <string name="section_audio">الصوت</string>
+    <string name="section_appearance">المظهر</string>
+    <string name="app_language">لغة التطبيق</string>
+    <string name="app_language_system">حسب النظام</string>
+    <string name="section_advanced">متقدم</string>
+    <string name="api_key_hint">الصق مفتاح Google Gemini API</string>
+    <string name="api_base_hint">رابط API (الافتراضي: Google الرسمي)</string>
+    <string name="api_base_invalid">يُدعم فقط روابط https:// أو wss://.</string>
+    <string name="audio_source">مصدر الصوت</string>
+    <string name="audio_source_mic">الميكروفون</string>
+    <string name="audio_source_system">صوت النظام (الداخلي)</string>
+    <string name="capture_scope">الالتقاط من</string>
+    <string name="capture_all_apps">جميع التطبيقات</string>
+    <string name="capture_pick_title">التقاط من هذا التطبيق فقط</string>
+    <string name="capture_app_not_installed">%1$s (غير مثبّت)</string>
+    <string name="capture_app_hint">بعض التطبيقات تمنع تسجيل صوتها داخلياً في أندرويد.</string>
+    <string name="translate_to">الترجمة إلى</string>
+    <string name="pair_language">المحادثة الثنائية: اللغة الأخرى</string>
+    <string name="pair_language_none">غير مستخدم (اتجاه واحد)</string>
+    <string name="pair_language_hint">اختر لغة ثانية للتبديل السريع بين اللغتين بزر ⇄ أو تشغيل الترجمة الثنائية.</string>
+    <string name="language_search_hint">ابحث عن لغة…</string>
+    <string name="test_connection">اختبار الاتصال</string>
+    <string name="testing_connection">جاري الاختبار…</string>
+    <string name="test_ok">الاتصال ناجح — تم قبول الإعدادات.</string>
+    <string name="test_failed">فشل الاتصال: %1$s</string>
+    <string name="playback_volume">مستوى صوت التشغيل</string>
+    <string name="echo_playback">نطق الترجمة صوتياً</string>
+    <string name="echo_same_language">إعادة الكلام إذا كان بنفس اللغة الهدف</string>
+    <string name="font_size">حجم خط الترجمة</string>
+    <string name="bg_opacity">شفافية الخلفية</string>
+    <string name="caption_mode">عرض الترجمة</string>
+    <string name="caption_mode_translation">الترجمة فقط</string>
+    <string name="caption_mode_both">الترجمة + النص الأصلي</string>
+    <string name="caption_mode_original">النص الأصلي فقط</string>
+    <string name="latest_only">إظهار آخر سطر فقط (بدون سجل)</string>
+    <string name="latest_sentence_count">عدد الجمل المعروضة</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="settings_unsaved_title">هل تريد حفظ التغييرات؟</string>
+    <string name="settings_apply">تطبيق</string>
+    <string name="settings_discard">تجاهل</string>
+    <string name="settings_keep_editing">متابعة التعديل</string>
+
+    <!-- Permissions -->
+    <string name="perm_overlay_rationale">تحتاج نافذة الترجمة العائمة إلى إذن "الظهور فوق التطبيقات الأخرى".</string>
+    <string name="perm_mic_rationale">مطلوب إذن الميكروفون لالتقاط الصوت.</string>
+    <string name="perm_system_audio_rationale">التقاط صوت النظام يتطلب إذن تسجيل الشاشة. لا يتم تسجيل أي فيديو، الصوت فقط.</string>
+
+    <!-- Errors -->
+    <string name="err_no_api_key">يرجى إدخال مفتاح Google Gemini API في الإعدادات.</string>
+    <string name="err_no_overlay_perm">تم رفض إذن النافذة العائمة.</string>
+</resources>

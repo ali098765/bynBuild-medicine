@@ -1,0 +1,19 @@
+# Build artifacts
+.gradle/
+build/
+/local.properties
+*.iml
+.idea/
+.DS_Store
+/captures
+.externalNativeBuild
+.cxx
+
+# Keystore
+*.jks
+*.keystore
+*.keystore.b64
+*.b64
+
+# Logs
+*.log

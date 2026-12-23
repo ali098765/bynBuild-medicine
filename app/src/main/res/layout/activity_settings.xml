@@ -1,0 +1,393 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_light"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_title"
+            android:textColor="@color/text_primary_light"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="@string/app_subtitle"
+            android:textColor="@color/text_secondary_light"
+            android:textSize="11sp" />
+
+        <!-- CONNECTION -->
+        <TextView
+            style="@style/SectionTitle"
+            android:text="@string/section_connection" />
+
+        <LinearLayout style="@style/SettingsCard"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Gemini API Key"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/apiKeyEdit"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/edit_text_bg"
+                    android:hint="@string/api_key_hint"
+                    android:inputType="textPassword"
+                    android:paddingHorizontal="10dp"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/showKeyBtn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/edit_text_bg"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="@string/show"
+                    android:textColor="@color/text_primary_light"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="API Base URL"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/apiBaseEdit"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:hint="@string/api_base_hint"
+                android:inputType="textUri"
+                android:paddingHorizontal="10dp"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/translate_to"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                android:id="@+id/langPicker"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:hint="@string/language_search_hint"
+                android:inputType="text"
+                android:paddingHorizontal="10dp"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/pair_language"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                android:id="@+id/pairLangPicker"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:hint="@string/language_search_hint"
+                android:inputType="text"
+                android:paddingHorizontal="10dp"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/pair_language_hint"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/testConnBtn"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:layout_marginTop="8dp"
+                android:text="@string/test_connection"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- AUDIO -->
+        <TextView
+            style="@style/SectionTitle"
+            android:text="@string/section_audio" />
+
+        <LinearLayout style="@style/SettingsCard"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/audio_source"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/sourceSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:paddingHorizontal="10dp" />
+
+            <!-- System audio only: capture all apps, or just the one picked. -->
+            <LinearLayout
+                android:id="@+id/captureAppRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/capture_scope"
+                    android:textColor="@color/text_primary_light"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/captureAppBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxWidth="220dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/captureAppHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/capture_app_hint"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/playback_volume"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/volumeSlider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="100" />
+
+            <CheckBox
+                android:id="@+id/echoCheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/echo_playback"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/echoSameLangCheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/echo_same_language"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- APPEARANCE -->
+        <TextView
+            style="@style/SectionTitle"
+            android:text="@string/section_appearance" />
+
+        <LinearLayout style="@style/SettingsCard"
+            android:orientation="vertical">
+
+            <!-- UI language: opens the per-app language setting; Android 13+ only. -->
+            <LinearLayout
+                android:id="@+id/appLanguageRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/app_language"
+                    android:textColor="@color/text_primary_light"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/appLanguageBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/font_size"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/fontSlider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="46"
+                android:progress="14" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/bg_opacity"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/opacitySlider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="100"
+                android:progress="60" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/caption_mode"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/captionModeSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:paddingHorizontal="10dp" />
+
+            <CheckBox
+                android:id="@+id/latestOnlyCheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/latest_only"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <!-- Sentences shown in latest-only mode; enabled with the box above. -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="32dp">
+
+                <TextView
+                    android:id="@+id/latestCountLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/latest_sentence_count"
+                    android:textColor="@color/text_primary_light"
+                    android:textSize="13sp" />
+
+                <Spinner
+                    android:id="@+id/latestCountSpinner"
+                    android:layout_width="96dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/edit_text_bg"
+                    android:paddingHorizontal="10dp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- ADVANCED -->
+        <TextView
+            style="@style/SectionTitle"
+            android:text="@string/section_advanced" />
+
+        <LinearLayout style="@style/SettingsCard"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Live Model"
+                android:textColor="@color/text_primary_light"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/modelEdit"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/edit_text_bg"
+                android:hint="gemini-4-live-translate"
+                android:inputType="text"
+                android:paddingHorizontal="10dp"
+                android:textSize="13sp" />
+        </LinearLayout>
+        <!-- No save / cancel buttons: going back asks about unsaved changes. -->
+    </LinearLayout>
+</ScrollView>
